@@ -1,4 +1,4 @@
-name: RHACS OIDC test
+name: RHACS OIDC test - ally-1
 
 on:
   workflow_dispatch:
