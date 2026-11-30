@@ -1,0 +1,110 @@
+name: RHACS consolidated compliance report
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  collect-ally-1:
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/rhacs-oidc-test.yml
+
+  collect-ally-2:
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/rhacs-oidc-ally-2.yml
+
+  merge:
+    name: Merge compliance CSVs
+    needs: [collect-ally-1, collect-ally-2]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download ally-1 CSVs
+        uses: actions/download-artifact@v4
+        with:
+          name: compliance-csv-ally-1
+          path: reports/ally-1
+
+      - name: Download ally-2 CSVs
+        uses: actions/download-artifact@v4
+        with:
+          name: compliance-csv-ally-2
+          path: reports/ally-2
+
+      - name: Build consolidated CSVs and workflow summary
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import csv
+          import os
+          from pathlib import Path
+
+          clusters = ("ally-1", "ally-2")
+          output = Path("consolidated")
+          output.mkdir(exist_ok=True)
+          summary_rows = []
+
+          for report_type in ("summary", "checks"):
+              expected_header = None
+              destination = output / f"consolidated-{report_type}.csv"
+
+              with destination.open("w", encoding="utf-8", newline="") as target:
+                  writer = csv.writer(target)
+
+                  for cluster in clusters:
+                      source = Path("reports") / cluster / f"{cluster}-{report_type}.csv"
+                      with source.open(encoding="utf-8-sig", newline="") as input_file:
+                          reader = csv.DictReader(input_file)
+                          header = reader.fieldnames
+
+                          if not header:
+                              raise SystemExit(f"Missing CSV header in {source}")
+                          if expected_header is None:
+                              expected_header = header
+                              writer.writerow(header)
+                          elif header != expected_header:
+                              raise SystemExit(f"CSV headers differ in {source}")
+
+                          for row in reader:
+                              writer.writerow([row[column] for column in header])
+                              if report_type == "summary":
+                                  summary_rows.append(row)
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print("## RHACS compliance coverage", file=summary)
+              print(file=summary)
+              print("| Cluster | Profile | Last scan (UTC) | Passing | Failing | Manual | Other | Checks returned / API total | Coverage |", file=summary)
+              print("|---|---|---|---:|---:|---:|---:|---:|---|", file=summary)
+
+              for cluster in clusters:
+                  rows = {row["Status"]: row for row in summary_rows if row["Cluster"] == cluster}
+                  first = rows.get("Passing")
+                  if first is None:
+                      raise SystemExit(f"Missing status summary for {cluster}")
+
+                  returned = int(first["Checks returned"])
+                  total = int(first["API total count"])
+                  if returned == 0:
+                      coverage = "No results returned"
+                  elif total > returned:
+                      coverage = "Partial"
+                  else:
+                      coverage = "All API rows returned"
+
+                  counts = " | ".join(rows[status]["Checks"] for status in
+                                      ("Passing", "Failing", "Manual", "Other"))
+                  scan = first["Last scan (UTC)"] or "Unavailable"
+                  print(f"| {cluster} | {first['Profile']} | {scan} | {counts} | {returned} / {total} | {coverage} |", file=summary)
+          PY
+
+      - name: Upload consolidated compliance report
+        uses: actions/upload-artifact@v4
+        with:
+          name: consolidated-rhacs-compliance
+          path: consolidated/*.csv
+          if-no-files-found: error
