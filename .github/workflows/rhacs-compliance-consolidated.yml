@@ -6,103 +6,188 @@ on:
 permissions: {}
 
 jobs:
-  collect-ally-1:
+  collect:
+    name: Collect compliance from ${{ matrix.cluster }}
+    runs-on: ubuntu-latest
     permissions:
       id-token: write
-    uses: ./.github/workflows/rhacs-oidc-test.yml
 
-  collect-ally-2:
-    permissions:
-      id-token: write
-    uses: ./.github/workflows/rhacs-oidc-ally-2.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cluster: ally-1
+            url: https://central-stackrox.apps.rosa.ally.ai1u.p3.openshiftapps.com:443
+            profile_version: rhcos4-moderate Revision 4
+          - cluster: ally-2
+            url: https://central-stackrox.apps.rosa.ally-2.dv3g.p3.openshiftapps.com:443
+            profile_version: rhcos4-moderate Revision 4
+
+    env:
+      CENTRAL_URL: ${{ matrix.url }}
+      CLUSTER_NAME: ${{ matrix.cluster }}
+      PROFILE: rhcos4-moderate
+      PROFILE_VERSION: ${{ matrix.profile_version }}
+
+    steps:
+      - name: Exchange GitHub OIDC token for RHACS access
+        uses: stackrox/central-login@v1
+        with:
+          audience: central.stackrox.io
+          endpoint: ${{ matrix.url }}
+          skip-tls-verify: 'false'
+
+      - name: Find cluster and retrieve compliance results
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Lab only: remove --insecure once the Central routes have trusted certificates.
+          cluster_id="$(
+            curl --insecure -fsS --max-time 30 \
+              -H "Authorization: Bearer ${ROX_API_TOKEN}" \
+              "${CENTRAL_URL%/}/v1/clusters" |
+            jq -er --arg name "$CLUSTER_NAME" \
+              '.clusters[] | select(.name == $name) | .id'
+          )"
+
+          curl --insecure -fsS --max-time 60 \
+            -H "Authorization: Bearer ${ROX_API_TOKEN}" \
+            "${CENTRAL_URL%/}/v2/compliance/scan/results/profiles/${PROFILE}/clusters/${cluster_id}" \
+            --output compliance-results.json
+
+          jq --arg cluster "$CLUSTER_NAME" \
+            --arg profile "$PROFILE" \
+            --arg version "$PROFILE_VERSION" \
+            '{cluster: $cluster, profile: $profile, profileVersion: $version, results: .}' \
+            compliance-results.json > "${CLUSTER_NAME}.json"
+
+      - name: Upload this Central's results
+        uses: actions/upload-artifact@v4
+        with:
+          name: compliance-input-${{ matrix.cluster }}
+          path: ${{ matrix.cluster }}.json
+          if-no-files-found: error
 
   merge:
-    name: Merge compliance CSVs
-    needs: [collect-ally-1, collect-ally-2]
+    name: Build consolidated report
+    needs: collect
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download ally-1 CSVs
+      - name: Download both Central results
         uses: actions/download-artifact@v4
         with:
-          name: compliance-csv-ally-1
-          path: reports/ally-1
+          pattern: compliance-input-*
+          merge-multiple: true
+          path: reports
 
-      - name: Download ally-2 CSVs
-        uses: actions/download-artifact@v4
-        with:
-          name: compliance-csv-ally-2
-          path: reports/ally-2
-
-      - name: Build consolidated CSVs and workflow summary
+      - name: Generate consolidated Summary and CSVs
         shell: bash
         run: |
           set -euo pipefail
 
           python3 - <<'PY'
           import csv
+          import json
           import os
+          from collections import Counter
+          from datetime import datetime
           from pathlib import Path
 
-          clusters = ("ally-1", "ally-2")
           output = Path("consolidated")
           output.mkdir(exist_ok=True)
-          summary_rows = []
 
-          for report_type in ("summary", "checks"):
-              expected_header = None
-              destination = output / f"consolidated-{report_type}.csv"
+          statuses = ("Passing", "Failing", "Manual", "Other")
+          status_labels = {"PASS": "Passing", "FAIL": "Failing", "MANUAL": "Manual"}
 
-              with destination.open("w", encoding="utf-8", newline="") as target:
-                  writer = csv.writer(target)
+          with (
+              (output / "consolidated-summary.csv").open("w", encoding="utf-8", newline="") as summary_csv,
+              (output / "consolidated-checks.csv").open("w", encoding="utf-8", newline="") as checks_csv,
+              open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as github_summary,
+          ):
+              summary = csv.writer(summary_csv)
+              details = csv.writer(checks_csv)
 
-                  for cluster in clusters:
-                      source = Path("reports") / cluster / f"{cluster}-{report_type}.csv"
-                      with source.open(encoding="utf-8-sig", newline="") as input_file:
-                          reader = csv.DictReader(input_file)
-                          header = reader.fieldnames
+              summary.writerow([
+                  "Cluster", "Profile", "Last scan (UTC)", "Status", "Checks",
+                  "Share of returned checks (%)", "Checks returned", "API total count",
+              ])
+              details.writerow([
+                  "Control Reference", "Check(CCR)", "Profile(version)", "Profile type",
+                  "Check Description", "Cluster", "Status", "Remediation", "Rationale",
+                  "Instructions", "Assessment Time",
+              ])
 
-                          if not header:
-                              raise SystemExit(f"Missing CSV header in {source}")
-                          if expected_header is None:
-                              expected_header = header
-                              writer.writerow(header)
-                          elif header != expected_header:
-                              raise SystemExit(f"CSV headers differ in {source}")
+              print("## Consolidated OpenShift compliance coverage", file=github_summary)
+              print(file=github_summary)
+              print(
+                  "| Cluster | Profile | Last scan (UTC) | Passing | Failing | Manual | Other | Checks returned / API total | Coverage |",
+                  file=github_summary,
+              )
+              print("|---|---|---|---:|---:|---:|---:|---:|---|", file=github_summary)
 
-                          for row in reader:
-                              writer.writerow([row[column] for column in header])
-                              if report_type == "summary":
-                                  summary_rows.append(row)
+              for cluster in ("ally-1", "ally-2"):
+                  report = json.loads(Path(f"reports/{cluster}.json").read_text(encoding="utf-8"))
+                  profile = report["profile"]
+                  results = report["results"]
+                  checks = results.get("checkResults") or []
+                  returned = len(checks)
+                  total = results.get("totalCount")
+                  scan_time = results.get("lastScanTime") or ""
+                  assessment_time = (
+                      datetime.fromisoformat(scan_time.replace("Z", "+00:00"))
+                      .strftime("%a, %d %b %Y %H:%M:%S UTC")
+                      if scan_time else ""
+                  )
 
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              print("## RHACS compliance coverage", file=summary)
-              print(file=summary)
-              print("| Cluster | Profile | Last scan (UTC) | Passing | Failing | Manual | Other | Checks returned / API total | Coverage |", file=summary)
-              print("|---|---|---|---:|---:|---:|---:|---:|---|", file=summary)
+                  counts = Counter(status_labels.get(check.get("status"), "Other") for check in checks)
+                  for label in statuses:
+                      count = counts[label]
+                      percentage = round(100 * count / returned, 1) if returned else ""
+                      summary.writerow([cluster, profile, scan_time, label, count, percentage, returned, total])
 
-              for cluster in clusters:
-                  rows = {row["Status"]: row for row in summary_rows if row["Cluster"] == cluster}
-                  first = rows.get("Passing")
-                  if first is None:
-                      raise SystemExit(f"Missing status summary for {cluster}")
-
-                  returned = int(first["Checks returned"])
-                  total = int(first["API total count"])
                   if returned == 0:
                       coverage = "No results returned"
-                  elif total > returned:
-                      coverage = "Partial"
+                  elif total is None:
+                      coverage = "API total unavailable"
+                  elif returned != total:
+                      coverage = "Partial or inconsistent result count"
                   else:
                       coverage = "All API rows returned"
 
-                  counts = " | ".join(rows[status]["Checks"] for status in
-                                      ("Passing", "Failing", "Manual", "Other"))
-                  scan = first["Last scan (UTC)"] or "Unavailable"
-                  print(f"| {cluster} | {first['Profile']} | {scan} | {counts} | {returned} / {total} | {coverage} |", file=summary)
+                  count_cells = " | ".join(
+                      f"{counts[label]} ({100 * counts[label] / returned:.1f}%)" if returned else "—"
+                      for label in statuses
+                  )
+                  total_display = total if total is not None else "unknown"
+                  print(
+                      f"| {cluster} | {profile} | {scan_time or 'Unavailable'} | {count_cells} | "
+                      f"{returned} / {total_display} | {coverage} |",
+                      file=github_summary,
+                  )
+
+                  for check in checks:
+                      controls = sorted({
+                          " ".join(part for part in (item.get("standard"), item.get("control")) if part)
+                          for item in (check.get("controls") or [])
+                      })
+                      details.writerow([
+                          ",".join(filter(None, controls)),
+                          check.get("checkName") or check.get("checkId") or "",
+                          report["profileVersion"],
+                          "Profile",
+                          check.get("description") or "",
+                          cluster,
+                          check.get("status") or "UNKNOWN",
+                          "",
+                          check.get("rationale") or "",
+                          check.get("instructions") or "",
+                          assessment_time,
+                      ])
           PY
 
-      - name: Upload consolidated compliance report
+      - name: Upload consolidated compliance CSVs
         uses: actions/upload-artifact@v4
         with:
           name: consolidated-rhacs-compliance
