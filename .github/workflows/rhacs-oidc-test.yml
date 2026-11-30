@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Lab only: skip TLS certificate verification for this API call.
+          # Lab only: skip certificate verification for this API call.
           cluster_id="$(
             curl --insecure --fail --silent --show-error --max-time 30 \
               -H "Authorization: Bearer ${ROX_API_TOKEN}" \
@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Lab only: skip TLS certificate verification for this API call.
+          # Lab only: skip certificate verification for this API call.
           curl --insecure --fail --silent --show-error --max-time 60 \
             -H "Authorization: Bearer ${ROX_API_TOKEN}" \
             "${CENTRAL_URL%/}/v2/compliance/scan/results/profiles/${PROFILE}/clusters/${CLUSTER_ID}" \
@@ -82,26 +82,45 @@ jobs:
           set -euo pipefail
 
           jq -r --arg cluster "$CLUSTER_NAME" --arg profile "$PROFILE" '
+            def bucket:
+              if . == "PASS" then "Passing"
+              elif . == "FAIL" then "Failing"
+              elif . == "MANUAL" then "Manual"
+              else "Other"
+              end;
+
+            def cell:
+              tostring | gsub("[\r\n]+"; " ") | gsub("[|]"; "&#124;");
+
             (.checkResults // []) as $checks |
-            "## RHACS compliance — \($cluster)",
+            ($checks | length) as $count |
+            "## OpenShift compliance coverage — \($cluster)",
             "",
             "- **Profile** `\($profile)`",
             "- **Last scan** \(.lastScanTime // "Unavailable")",
-            "- **Checks returned** \($checks | length)",
+            "- **Checks returned** \($count)",
             "",
-            if ($checks | length) == 0 then
-              "**No check results returned.** Verify that the scan is complete in RHACS."
+            if $count == 0 then
+              "**No check results returned.** Check the scan in RHACS OpenShift Coverage."
             else
-              "| Status | Checks |",
-              "|---|---:|",
-              ($checks | group_by(.status // "UNKNOWN")[] |
-                "| \(.[0].status // "UNKNOWN") | \(length) |"),
+              (if (.totalCount // $count) > $count then
+                "**Partial results.** The API returned \($count) of \(.totalCount) checks. Percentages cover the returned checks only.",
+                ""
+              else empty end),
+              "| Status | Checks | Share of returned checks |",
+              "|---|---:|---:|",
+              (["Passing", "Failing", "Manual", "Other"][] as $label |
+                ([$checks[] | select((.status | bucket) == $label)] | length) as $n |
+                "| \($label) | \($n) | \((100 * $n / $count * 10 | round) / 10)% |"),
               "",
-              "### Failed checks",
+              "<details>",
+              "<summary>View all \($count) returned checks</summary>",
               "",
-              ([$checks[] | select(.status == "FAIL")] |
-                if length == 0 then "No failed checks in this response."
-                else .[] | "- \(.checkName // .checkId // "Unnamed check")"
-                end)
+              "| Check | Status |",
+              "|---|---|",
+              ($checks | sort_by([(.status != "FAIL"), (.checkName // .checkId // "")])[] |
+                "| \((.checkName // .checkId // "Unnamed check") | cell) | \((.status // "UNKNOWN") | cell) |"),
+              "",
+              "</details>"
             end
           ' compliance-results.json >> "$GITHUB_STEP_SUMMARY"
