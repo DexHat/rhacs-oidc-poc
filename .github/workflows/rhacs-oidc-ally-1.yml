@@ -13,7 +13,7 @@ jobs:
     env:
       CENTRAL_URL: https://central-stackrox.apps.rosa.ally.ai1u.p3.openshiftapps.com:443
       CLUSTER_NAME: ally-1
-      PROFILE: rhcos4-e8
+      PROFILE: rhcos4-moderate
 
     steps:
       - name: Check GitHub OIDC claims
