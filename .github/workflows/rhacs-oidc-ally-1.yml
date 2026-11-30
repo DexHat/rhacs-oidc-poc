@@ -53,7 +53,7 @@ jobs:
 
           # Lab only: skip certificate verification for this API call.
           cluster_id="$(
-            curl --insecure --fail --silent --show-error --max-time 30 \
+            curl --insecure -fsS --max-time 30 \
               -H "Authorization: Bearer ${ROX_API_TOKEN}" \
               "${CENTRAL_URL%/}/v1/clusters" |
             jq -er --arg name "$CLUSTER_NAME" \
@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
 
           # Lab only: skip certificate verification for this API call.
-          curl --insecure --fail --silent --show-error --max-time 60 \
+          curl --insecure -fsS --max-time 60 \
             -H "Authorization: Bearer ${ROX_API_TOKEN}" \
             "${CENTRAL_URL%/}/v2/compliance/scan/results/profiles/${PROFILE}/clusters/${CLUSTER_ID}" \
             --output compliance-results.json
@@ -152,15 +152,50 @@ jobs:
                $count, $api_total] | @csv)
           ' compliance-results.json > "csv/${CLUSTER_NAME}-summary.csv"
 
-          jq -r --arg cluster "$CLUSTER_NAME" --arg profile "$PROFILE" '
-            (.lastScanTime // "") as $scan |
-            (["Cluster", "Profile", "Last scan (UTC)", "Check", "Status"] | @csv),
-            ((.checkResults // []) |
-              sort_by([(.status != "FAIL"), (.checkName // .checkId // "")])[] |
-              [$cluster, $profile, $scan,
-               (.checkName // .checkId // "Unnamed check"),
-               (.status // "UNKNOWN")] | @csv)
-          ' compliance-results.json > "csv/${CLUSTER_NAME}-checks.csv"
+          jq -r \
+            --arg cluster "$CLUSTER_NAME" \
+            --arg profile "$PROFILE" \
+            --arg profile_version "rhcos4-moderate Revision 4" \
+            --arg profile_type "Profile" '
+              def control_references:
+                [
+                  (.controls // [])[]
+                  | [(.standard // ""), (.control // "")]
+                  | map(select(length > 0))
+                  | join(" ")
+                  | select(length > 0)
+                ] | unique | join(",");
+
+              def utc_display:
+                if . == "" then ""
+                else
+                  . as $original
+                  | try (
+                      sub("\\.[0-9]+Z$"; "Z")
+                      | fromdateiso8601
+                      | strftime("%a, %d %b %Y %H:%M:%S UTC")
+                    ) catch $original
+                end;
+
+              ((.lastScanTime // "") | utc_display) as $scan_time |
+              (["Control Reference", "Check(CCR)", "Profile(version)", "Profile type",
+                "Check Description", "Cluster", "Status", "Remediation", "Rationale",
+                "Instructions", "Assessment Time"] | @csv),
+              ((.checkResults // [])[] |
+                [
+                  control_references,
+                  (.checkName // .checkId // ""),
+                  (if $profile == "rhcos4-moderate" then $profile_version else $profile end),
+                  $profile_type,
+                  (.description // ""),
+                  $cluster,
+                  (.status // "UNKNOWN"),
+                  "",
+                  (.rationale // ""),
+                  (.instructions // ""),
+                  $scan_time
+                ] | @csv)
+            ' compliance-results.json > "csv/${CLUSTER_NAME}-checks.csv"
 
       - name: Upload compliance CSVs
         uses: actions/upload-artifact@v4
