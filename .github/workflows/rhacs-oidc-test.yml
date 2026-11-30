@@ -40,13 +40,15 @@ jobs:
         with:
           audience: central.stackrox.io
           endpoint: ${{ env.CENTRAL_URL }}
+          skip-tls-verify: 'false'
 
       - name: Verify cluster read access
         shell: bash
         run: |
           set -euo pipefail
 
-          curl -fsS --max-time 30 \
+          # Lab only: skip certificate verification for the inventory request.
+          curl --insecure --fail --silent --show-error --max-time 30 \
             -H "Authorization: Bearer ${ROX_API_TOKEN}" \
             "${CENTRAL_URL}/v1/clusters" |
             jq -er '.clusters[] | select(.name == "ally-1") | [.name, .id] | @tsv'
