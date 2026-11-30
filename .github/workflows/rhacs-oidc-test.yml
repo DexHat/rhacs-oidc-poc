@@ -1,0 +1,30 @@
+name: RHACS OIDC test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+jobs:
+  test-ally-1:
+    runs-on: ubuntu-latest
+    env:
+      CENTRAL_URL: https://central-stackrox.apps.rosa.ally.ai1u.p3.openshiftapps.com:443
+
+    steps:
+      - name: Log in to ally-1 Central
+        uses: stackrox/central-login@v1
+        with:
+          audience: central.stackrox.io
+          endpoint: ${{ env.CENTRAL_URL }}
+
+      - name: Verify cluster read access
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -fsS --max-time 30 \
+            -H "Authorization: Bearer ${ROX_API_TOKEN}" \
+            "${CENTRAL_URL}/v1/clusters" |
+            jq -er '.clusters[] | select(.name == "ally-1") | [.name, .id] | @tsv'
