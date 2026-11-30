@@ -31,7 +31,7 @@ jobs:
 
           # Lab only: skip certificate verification for this API call.
           cluster_id="$(
-            curl --insecure --fail --silent --show-error --max-time 30 \
+            curl --insecure -fsS --max-time 30 \
               -H "Authorization: Bearer ${ROX_API_TOKEN}" \
               "${CENTRAL_URL%/}/v1/clusters" |
             jq -er --arg name "$CLUSTER_NAME" \
@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
 
           # Lab only: skip certificate verification for this API call.
-          curl --insecure --fail --silent --show-error --max-time 60 \
+          curl --insecure -fsS --max-time 60 \
             -H "Authorization: Bearer ${ROX_API_TOKEN}" \
             "${CENTRAL_URL%/}/v2/compliance/scan/results/profiles/${PROFILE}/clusters/${CLUSTER_ID}" \
             --output compliance-results.json
@@ -89,7 +89,7 @@ jobs:
               "|---|---:|---:|",
               (["Passing", "Failing", "Manual", "Other"][] as $label |
                 ([$checks[] | select((.status | bucket) == $label)] | length) as $n |
-                "| \($label) | \($n) | \((100 * $n / $count * 10 | round) / 10)% |"),
+                "| \($label) | \($n) | \((1000 * $n / $count | round) / 10)% |"),
               "",
               "<details>",
               "<summary>View all \($count) returned checks</summary>",
@@ -102,3 +102,82 @@ jobs:
               "</details>"
             end
           ' compliance-results.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Export compliance CSVs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p csv
+
+          jq -r --arg cluster "$CLUSTER_NAME" --arg profile "$PROFILE" '
+            def bucket:
+              if . == "PASS" then "Passing"
+              elif . == "FAIL" then "Failing"
+              elif . == "MANUAL" then "Manual"
+              else "Other"
+              end;
+
+            (.checkResults // []) as $checks |
+            ($checks | length) as $count |
+            (.lastScanTime // "") as $scan |
+            (.totalCount // $count) as $api_total |
+            (["Cluster", "Profile", "Last scan (UTC)", "Status", "Checks",
+              "Share of returned checks (%)", "Checks returned", "API total count"] | @csv),
+            (["Passing", "Failing", "Manual", "Other"][] as $label |
+              ([$checks[] | select((.status | bucket) == $label)] | length) as $n |
+              [$cluster, $profile, $scan, $label, $n,
+               (if $count > 0 then ((1000 * $n / $count | round) / 10) else null end),
+               $count, $api_total] | @csv)
+          ' compliance-results.json > "csv/${CLUSTER_NAME}-summary.csv"
+
+          jq -r \
+            --arg cluster "$CLUSTER_NAME" \
+            --arg profile "$PROFILE" \
+            --arg profile_version "rhcos4-moderate Revision 4" \
+            --arg profile_type "Profile" '
+              def control_references:
+                [
+                  (.controls // [])[]
+                  | [(.standard // ""), (.control // "")]
+                  | map(select(length > 0))
+                  | join(" ")
+                  | select(length > 0)
+                ] | unique | join(",");
+
+              def utc_display:
+                if . == "" then ""
+                else
+                  . as $original
+                  | try (
+                      sub("\\.[0-9]+Z$"; "Z")
+                      | fromdateiso8601
+                      | strftime("%a, %d %b %Y %H:%M:%S UTC")
+                    ) catch $original
+                end;
+
+              ((.lastScanTime // "") | utc_display) as $scan_time |
+              (["Control Reference", "Check(CCR)", "Profile(version)", "Profile type",
+                "Check Description", "Cluster", "Status", "Remediation", "Rationale",
+                "Instructions", "Assessment Time"] | @csv),
+              ((.checkResults // [])[] |
+                [
+                  control_references,
+                  (.checkName // .checkId // ""),
+                  (if $profile == "rhcos4-moderate" then $profile_version else $profile end),
+                  $profile_type,
+                  (.description // ""),
+                  $cluster,
+                  (.status // "UNKNOWN"),
+                  "",
+                  (.rationale // ""),
+                  (.instructions // ""),
+                  $scan_time
+                ] | @csv)
+            ' compliance-results.json > "csv/${CLUSTER_NAME}-checks.csv"
+
+      - name: Upload compliance CSVs
+        uses: actions/upload-artifact@v4
+        with:
+          name: compliance-csv-${{ env.CLUSTER_NAME }}
+          path: csv/*.csv
+          if-no-files-found: error
