@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Lab only: skip certificate verification for this request.
+          # Lab only: skip TLS certificate verification for this API call.
           cluster_id="$(
             curl --insecure --fail --silent --show-error --max-time 30 \
               -H "Authorization: Bearer ${ROX_API_TOKEN}" \
@@ -70,8 +70,38 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Lab only: skip certificate verification for this request.
+          # Lab only: skip TLS certificate verification for this API call.
           curl --insecure --fail --silent --show-error --max-time 60 \
             -H "Authorization: Bearer ${ROX_API_TOKEN}" \
-            "${CENTRAL_URL%/}/v2/compliance/scan/results/profiles/${PROFILE}/clusters/${CLUSTER_ID}" |
-            jq .
+            "${CENTRAL_URL%/}/v2/compliance/scan/results/profiles/${PROFILE}/clusters/${CLUSTER_ID}" \
+            --output compliance-results.json
+
+      - name: Display compliance summary
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          jq -r --arg cluster "$CLUSTER_NAME" --arg profile "$PROFILE" '
+            (.checkResults // []) as $checks |
+            "## RHACS compliance — \($cluster)",
+            "",
+            "- **Profile** `\($profile)`",
+            "- **Last scan** \(.lastScanTime // "Unavailable")",
+            "- **Checks returned** \($checks | length)",
+            "",
+            if ($checks | length) == 0 then
+              "**No check results returned.** Verify that the scan is complete in RHACS."
+            else
+              "| Status | Checks |",
+              "|---|---:|",
+              ($checks | group_by(.status // "UNKNOWN")[] |
+                "| \(.[0].status // "UNKNOWN") | \(length) |"),
+              "",
+              "### Failed checks",
+              "",
+              ([$checks[] | select(.status == "FAIL")] |
+                if length == 0 then "No failed checks in this response."
+                else .[] | "- \(.checkName // .checkId // "Unnamed check")"
+                end)
+            end
+          ' compliance-results.json >> "$GITHUB_STEP_SUMMARY"
