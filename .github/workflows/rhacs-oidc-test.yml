@@ -9,8 +9,11 @@ permissions:
 jobs:
   test-ally-1:
     runs-on: ubuntu-latest
+
     env:
       CENTRAL_URL: https://central-stackrox.apps.rosa.ally.ai1u.p3.openshiftapps.com:443
+      CLUSTER_NAME: ally-1
+      PROFILE: rhcos4-e8
 
     steps:
       - name: Check GitHub OIDC claims
@@ -21,7 +24,7 @@ jobs:
           curl -fsS --max-time 30 \
             -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=central.stackrox.io" |
-            python3 -c '
+          python3 -c '
           import base64
           import json
           import sys
@@ -43,12 +46,32 @@ jobs:
           skip-tls-verify: 'false'
 
       - name: Verify cluster read access
+        id: cluster
         shell: bash
         run: |
           set -euo pipefail
 
-          # Lab only: skip certificate verification for the inventory request.
-          curl --insecure --fail --silent --show-error --max-time 30 \
+          # Lab only: skip certificate verification for this request.
+          cluster_id="$(
+            curl --insecure --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer ${ROX_API_TOKEN}" \
+              "${CENTRAL_URL%/}/v1/clusters" |
+            jq -er --arg name "$CLUSTER_NAME" \
+              '.clusters[] | select(.name == $name) | .id'
+          )"
+
+          printf '%s\t%s\n' "$CLUSTER_NAME" "$cluster_id"
+          printf 'cluster_id=%s\n' "$cluster_id" >> "$GITHUB_OUTPUT"
+
+      - name: Retrieve ally-1 compliance results
+        shell: bash
+        env:
+          CLUSTER_ID: ${{ steps.cluster.outputs.cluster_id }}
+        run: |
+          set -euo pipefail
+
+          # Lab only: skip certificate verification for this request.
+          curl --insecure --fail --silent --show-error --max-time 60 \
             -H "Authorization: Bearer ${ROX_API_TOKEN}" \
-            "${CENTRAL_URL}/v1/clusters" |
-            jq -er '.clusters[] | select(.name == "ally-1") | [.name, .id] | @tsv'
+            "${CENTRAL_URL%/}/v2/compliance/scan/results/profiles/${PROFILE}/clusters/${CLUSTER_ID}" |
+            jq .
