@@ -394,3 +394,54 @@ the published snapshot without starting a scan or triggering collection.
 
 The demos produce report files. Automated publishing and access through
 the shared dashboard URL are proposed pilot steps.
+
+## 8. Pilot acceptance and ownership
+
+The pilot is complete when the Ally compliance team can open one
+authenticated URL and review the latest published OpenShift compliance
+results for all 12 expected clusters across three independent RHACS
+Centrals. Collection and publishing run on a schedule, so the compliance
+team can use the dashboard without triggering a workflow or running a
+script.
+
+### Acceptance criteria
+
+| Area | How to verify |
+|---|---|
+| **Cluster coverage** | Compare the published report with the expected inventory. Verify that all 12 clusters are present and that each result identifies its source Central and compliance profile. |
+| **Result accuracy** | Compare a sample from each Central with its native RHACS results for the same cluster, profile, and scan. Verify that check statuses and counts agree. |
+| **Viewer access** | Open the dashboard using a compliance viewer account. Verify that the dashboard and CSV downloads are accessible to that account and require authentication. |
+| **Scheduled refresh** | After a scheduled collection and publication, reopen the same URL. Verify that the last successful publication time reflects the new run and that each cluster's scan timestamp is visible. |
+| **Incomplete collection** | In the pilot environment, test a missing cluster result or an unavailable Central. Verify that the dashboard retains the last complete report and indicates that the latest refresh failed. |
+| **CSV downloads** | Download both CSVs and verify that they match the published snapshot. If a downstream import requires the native RHACS CSV format, validate compatibility with that import. |
+
+### Proposed ownership
+
+| Owner | Responsibility |
+|---|---|
+| **RHACS platform team** | Maintain the machine-access configuration and read-only role on each Central. Confirm the expected cluster inventory and compliance profiles. |
+| **Reporting automation owner** | Maintain the GitHub Actions workflow or Entra-authenticated script, operate the schedule, and investigate collection or publishing failures. |
+| **Entra application owner, if used** | Manage client-secret expiration and rotation. Coordinate with the reporting automation owner to update the collector's credential and verify successful collection after rotation. |
+| **Dashboard hosting owner** | Maintain the authenticated URL, viewer permissions, and the automation's publishing access. |
+| **Compliance team** | Validate that the dashboard and CSV exports meet reporting needs and confirm pilot acceptance. |
+
+Confirm the owner for each responsibility before enabling scheduled
+publishing. One team can own multiple responsibilities.
+
+## 9. References
+
+### Red Hat Advanced Cluster Security for Kubernetes
+
+- [RHACS 4.11 short-lived machine access](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_security_for_kubernetes/4.11/html/operating/managing-user-access#configure-short-lived-access) — Configure machine access, map token claims to RHACS roles, and exchange identity tokens for short-lived RHACS credentials.
+- [RHACS 4.11 compliance documentation](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_security_for_kubernetes/4.11/html/operating/managing-compliance) — Configure OpenShift compliance scans and review results in the native OpenShift Coverage view.
+
+### GitHub Actions OIDC
+
+- [StackRox Central Login action](https://github.com/stackrox/central-login) — Exchange a GitHub Actions OIDC token for a short-lived RHACS token.
+- [Manually running a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) — Trigger the demo workflow from the GitHub Actions tab.
+- [GitHub Actions workflow artifacts](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts) — Store and download the consolidated CSV files produced by the workflow.
+
+### Microsoft Entra ID
+
+- [Microsoft Entra application and service-principal setup](https://learn.microsoft.com/en-us/entra/identity-platform/howto-create-service-principal-portal) — Register an application, create its service principal, and configure a client secret.
+- [StackRox Entra service-principal walkthrough](https://github.com/stackrox/contributions/blob/main/guides/cloud-provider-integrations/azure-service-principal-m2m-auth.md) — Configure RHACS machine access using the Entra token's `appid` claim and test the token exchange. The contribution guide is provided as-is under its stated support terms.
